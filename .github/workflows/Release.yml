@@ -1,0 +1,51 @@
+name: Publish latest build
+
+on:
+  workflow_run:
+    workflows: ["Build (MSVC)"]
+    branches: [arcade, infinitas]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: nightly
+  queue: max
+
+jobs:
+  publish:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish MSVC artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          latest=$(gh api "repos/$GH_REPO/actions/workflows/Build-MSVC.yml/runs?branch=$BRANCH&status=success" \
+            --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")][0].id')
+          if [[ "$RUN_ID" != "$latest" ]]; then
+            echo "Skipping superseded build $RUN_ID"
+            exit 0
+          fi
+
+          asset="2dx-gsm-$BRANCH.zip"
+          url=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/artifacts" \
+            --jq '.artifacts | if length == 1 then .[0].archive_download_url else error("Expected one build artifact") end')
+          gh api "$url" > "$asset"
+          unzip -tq "$asset" 2dx-gsm.dll
+
+          if ! gh release view nightly > /dev/null 2>&1; then
+            gh release create nightly --title "2dx-gsm" --notes 'Automatically updated after successful builds.
+
+          * **2dx-gsm-arcade.zip** - for use with compatible arcade styles
+          * **2dx-gsm-infinitas.zip** - for use with INFINITAS only'
+          fi
+          gh release upload nightly "$asset" --clobber
